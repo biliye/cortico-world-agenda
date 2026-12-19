@@ -60,7 +60,12 @@ export function sameScheduledEntry(a: AgendaEntry, b: AgendaEntry): boolean {
   if (a.id !== b.id || a.enabled !== b.enabled || a.kind !== b.kind || a.createdAt !== b.createdAt) return false;
   if (a.kind === 'once') return a.at === b.at;
   if (a.anchorAt !== b.anchorAt || a.lastFiredAt !== b.lastFiredAt) return false;
-  return a.kind === 'cron' ? a.cron === b.cron : a.everyMinutes === b.everyMinutes;
+  if (a.kind !== 'cron') return a.everyMinutes === b.everyMinutes;
+  // 旧配置可能保留步长等原始写法，面板保存时则会展开。比较归一化后的节律。
+  if (a.cron === b.cron) return true;
+  const left = parsedCron(a.cron ?? '');
+  const right = parsedCron(b.cron ?? '');
+  return !(left instanceof Error || right instanceof Error) && left.normalized === right.normalized;
 }
 
 /** every 条目的下一拍:锚点 + 间隔(整数分钟)。 */
@@ -121,7 +126,7 @@ export function intervalText(minutes: number): string {
 /** 这个间隔一天最多响几次;比一天还疏就直说不到一次。改间隔的回执里报给她看代价。 */
 export function cadenceText(minutes: number): string {
   const perDay = 1440 / minutes;
-  return perDay >= 1 ? `一天最多 ${Math.floor(perDay)} 次` : '一天不到一次';
+  return perDay >= 1 ? `一天最多 ${Math.ceil(perDay)} 次` : '一天不到一次';
 }
 
 /** 校验一个间隔值(工具收数字、面板收输入框里的字符串);不合格返回给人看的一句话。 */

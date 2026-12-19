@@ -223,6 +223,74 @@ describe('到点投递', () => {
     expect(h.cfg.entries).toHaveLength(1);
   });
 
+  it('一次性条目在到点当分钟仍可投递，工具和面板都在下一分钟才标过期', async () => {
+    h = harness([onceEntry('2030-05-10T09:30')]);
+    const next = async () => (await h.panel<{ entries: Array<{ next: string }> }>('entries', 'list')).entries[0]!.next;
+    h.setClock(T(10, 9, 30, 59));
+    expect(await next()).toContain('已到点');
+    expect(await h.tool('agenda_list')()).toContain('已到点');
+    h.setClock(T(10, 9, 31));
+    expect(await next()).toContain('已过期');
+    expect(await h.tool('agenda_list')()).toContain('已过期');
+  });
+
+  it.each(['start', 'tick'])('一次性条目在 %s 首投失败，当分钟可重试，成功的同批条目不重投', async (phase) => {
+    h = harness([onceEntry('2030-05-10T09:30', '甲'), onceEntry('2030-05-10T09:30', '乙')]);
+    const push = h.host.pushEvent.bind(h.host);
+    let failed = false;
+    h.host.pushEvent = async (event, opts) => {
+      if (!failed && event.type === 'agenda.due' && event.text.startsWith('甲')) {
+        failed = true;
+        throw new Error('临时不可用');
+      }
+      return push(event, opts);
+    };
+    if (phase === 'tick') await h.world.start(h.host);
+    h.setClock(T(10, 9, 30));
+    if (phase === 'start') await h.world.start(h.host);
+    else await h.world.tick();
+    expect(h.due()).toHaveLength(1);
+    h.setClock(T(10, 9, 30, 15));
+    await h.world.tick();
+    await h.world.tick();
+    expect(h.due().map(e => e.text[0])).toEqual(['乙', '甲']);
+    expect(h.cfg.entries).toHaveLength(0);
+  });
+
+  it('同批失败时，只在当分钟重试未改期的一次性提醒，周期条目仍等下一分钟', async () => {
+    const once = onceEntry('2030-05-10T10:15');
+    h = harness([once, everyEntry(15)]);
+    await h.world.start(h.host);
+    const push = h.host.pushEvent.bind(h.host);
+    h.host.pushEvent = async () => { throw new Error('临时不可用'); };
+    h.setClock(T(10, 10, 15));
+    await h.world.tick();
+    h.host.pushEvent = push;
+    await h.tool('agenda_edit')({ id: once.id, at: '2030-05-10T10:30' });
+    h.setClock(T(10, 10, 15, 15));
+    await h.world.tick();
+    expect(h.due()).toHaveLength(0);
+    h.setClock(T(10, 10, 16));
+    await h.world.tick();
+    expect(h.due()).toHaveLength(1);
+    expect(h.due()[0]!.text).toContain('补投');
+    expect(h.cfg.entries[0]!.at).toBe('2030-05-10T10:30');
+  });
+
+  it('一次性条目投递失败后跨分钟不补发', async () => {
+    h = harness([onceEntry('2030-05-10T09:30')]);
+    await h.world.start(h.host);
+    const push = h.host.pushEvent.bind(h.host);
+    h.host.pushEvent = async () => { throw new Error('临时不可用'); };
+    h.setClock(T(10, 9, 30, 59));
+    await h.world.tick();
+    h.host.pushEvent = push;
+    h.setClock(T(10, 9, 31));
+    await h.world.tick();
+    expect(h.due()).toHaveLength(0);
+    expect(h.cfg.entries).toHaveLength(1);
+  });
+
   it('一次性条目投递尚未返回时，保留已经改到未来的排程', async () => {
     const entry = onceEntry('2030-05-10T09:30');
     h = harness([entry]);
@@ -275,6 +343,17 @@ describe('到点投递', () => {
     await h.world.tick();
     expect(h.due().map(e => e.text.split('\n')[0])).toEqual(['第一条', '新正文']);
     expect(h.cfg.entries[0]?.lastFiredAt).toBeDefined();
+  });
+
+  it('面板保存未展开的 cron 时保留原锚点，到点仍能收到修改后的正文', async () => {
+    const entry = cronEntry('*/15 * * * *', '旧正文', { anchorAt: T(10, 10, 0).toISOString() });
+    h = harness([entry]);
+    h.setClock(T(10, 10, 14));
+    await h.world.start(h.host);
+    h.setClock(T(10, 10, 15));
+    await h.panel('entries', 'edit', { id: entry.id, cron: entry.cron, prompt: '新正文' });
+    await h.world.tick();
+    expect(h.due().map(e => e.text.split('\n')[0])).toEqual(['新正文']);
   });
 
   it('前一条还在投递时，跳过同一分钟内已被停用的条目', async () => {
@@ -369,6 +448,13 @@ describe('循环闹钟(every)', () => {
     h = harness([], 100, 1);
     h.setClock(T(10, 0, 0, 0));
     expect(await h.tool('agenda_add')({ prompt: 'x', everyMinutes: 1 })).toContain('已加:');
+  });
+
+  it('配置的间隔下限无效时回落到默认值，不接受永远不会触发的间隔', async () => {
+    h = harness([], 100, 0);
+    expect(h.world.envPromptVars()['agenda.minInterval']).toBe('5');
+    expect(await h.tool('agenda_add')({ prompt: 'x', everyMinutes: 0 })).toContain('未添加');
+    expect(h.cfg.entries).toHaveLength(0);
   });
 
   it('节律三选一:every/cron/at 一次只给一样', async () => {

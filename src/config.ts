@@ -82,6 +82,7 @@ export const AGENDA_CONFIG_GROUP: ConfigGroup = {
       'worlds.agenda.minIntervalMinutes': {
         type: 'integer',
         title: '循环间隔下限(分钟)',
+        minimum: 1,
         description: '「每隔 N 分钟」的条目最小能写多少;每响一次就是一轮模型调用。默认 5。',
         'x-hot': true,
       },
