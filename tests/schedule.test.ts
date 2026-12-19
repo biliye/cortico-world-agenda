@@ -95,6 +95,7 @@ describe('间隔的校验与文案', () => {
   it('一天几次:比一天还疏就直说不到一次', () => {
     expect(cadenceText(5)).toBe('一天最多 288 次');
     expect(cadenceText(40)).toBe('一天最多 36 次');
+    expect(cadenceText(100)).toBe('一天最多 15 次');
     expect(cadenceText(1440)).toBe('一天最多 1 次');
     expect(cadenceText(2880)).toBe('一天不到一次');
   });

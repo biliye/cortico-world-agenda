@@ -118,8 +118,9 @@ export class AgendaWorld implements World {
 
   private host: WorldHost | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** 上次处理过的分钟桶；同一分钟只扫描一次。 */
-  private lastBucket = -1;
+  /** 通常每分钟扫描一次。一次性投递失败时允许当分钟再查。 */
+  private lastBucket: number | null = null;
+  private retryOnce: DueItem[] = [];
   private checking = false;
 
   constructor(private readonly opts: AgendaWorldOptions) {}
@@ -148,7 +149,8 @@ export class AgendaWorld implements World {
 
   /** 间隔下限:配置组没给(旧部署)就用缺省。 */
   private minInterval(): number {
-    return this.opts.cfg.minIntervalMinutes ?? MIN_INTERVAL_DEFAULT;
+    const min = this.opts.cfg.minIntervalMinutes;
+    return Number.isInteger(min) && min >= 1 ? min : MIN_INTERVAL_DEFAULT;
   }
 
   private maxNotes(): number {
@@ -245,12 +247,14 @@ export class AgendaWorld implements World {
     // 不多开一轮)。之后每分钟一查由 tick 接着对。
     const now = this.opts.now?.() ?? new Date();
     await this.fireDue(now);
-    this.lastBucket = this.bucket(now);
-    this.timer = setInterval(() => void this.tick(), CHECK_MS);
+    this.timer = setInterval(() => {
+      void this.tick().catch((err) => host.log.error(`agenda 对表失败:${err instanceof Error ? err.message : String(err)}`));
+    }, CHECK_MS);
     this.timer.unref?.();
   }
 
   async stop(): Promise<void> {
+    this.retryOnce = [];
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -262,12 +266,11 @@ export class AgendaWorld implements World {
   async tick(): Promise<void> {
     if (!this.host || this.checking) return;
     const now = this.opts.now?.() ?? new Date();
-    const bucket = this.bucket(now);
-    if (bucket === this.lastBucket) return;
-    this.lastBucket = bucket;
+    const sameMinute = this.bucket(now) === this.lastBucket;
+    if (sameMinute && !this.retryOnce.length) return;
     this.checking = true;
     try {
-      await this.fireDue(now);
+      await this.fireDue(now, sameMinute ? this.retryOnce : undefined);
     } finally {
       this.checking = false;
     }
@@ -281,10 +284,12 @@ export class AgendaWorld implements World {
    * 把此刻该响的投出去;start() 与 tick() 共用,该不该响的规则只此一份。
    * 投递失败的条目不动它的锚点,下一拍接着试。
    */
-  private async fireDue(now: Date): Promise<void> {
+  private async fireDue(now: Date, retries?: DueItem[]): Promise<void> {
     const host = this.host;
     if (!host) return;
-    const due = this.entries().flatMap((entry) => {
+    this.lastBucket = this.bucket(now);
+    this.retryOnce = [];
+    const due = retries ?? this.entries().flatMap((entry) => {
       // 保存扫描时的排程。活配置可能在等待推送期间被原地修改。
       const item = entry.enabled ? this.dueItem({ ...entry }, now) : null;
       return item ? [item] : [];
@@ -299,6 +304,8 @@ export class AgendaWorld implements World {
         await host.pushEvent(this.dueEvent({ ...item, entry: latest }), { trigger: 'flush' });
         delivered.set(item.entry.id, item.entry);
       } catch (err) {
+        // 只重试原定分钟内失败的一次性提醒。重试前仍核对活表，跨分钟即丢弃。
+        if (item.entry.kind === 'once' && this.host === host) this.retryOnce.push(item);
         host.log.warn(`agenda.due 投递失败(${latest.id}):${err instanceof Error ? err.message : String(err)}`);
       }
     }
@@ -503,12 +510,6 @@ export class AgendaWorld implements World {
   }
 
   private entryView(e: AgendaEntry): EntryView {
-    const now = this.opts.now?.() ?? new Date();
-    let expired = false;
-    if (e.kind === 'once' && e.at) {
-      const at = parseAtQuiet(e.at);
-      expired = at !== null && at.getTime() <= now.getTime();
-    }
     return {
       id: e.id,
       kind: e.kind,
@@ -522,7 +523,7 @@ export class AgendaWorld implements World {
       createdAt: e.createdAt,
       lastFiredAt: e.lastFiredAt,
       schedule: scheduleText(e, true),
-      next: expired ? '已过期(错过不投)' : this.nextText(e),
+      next: this.nextText(e),
     };
   }
 
@@ -596,7 +597,8 @@ export class AgendaWorld implements World {
       if (!e.at) return '';
       const at = parseAtQuiet(e.at);
       if (!at) return '';
-      return at.getTime() <= now.getTime() ? '已过期' : `将于 ${e.at}`;
+      if (e.at === formatAt(now)) return `已到点(原定 ${e.at})`;
+      return at.getTime() < now.getTime() ? '已过期(错过不投)' : `将于 ${e.at}`;
     }
     const anchor = anchorOf(e);
     if (anchor === null) return '';
