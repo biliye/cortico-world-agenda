@@ -70,10 +70,12 @@ export function parseCron(expr: string): ParsedCron {
   const dow = parseField(FIELD_SPECS[4]!, dowF);
   // 周 7 归到 0(周日),标准写法两者等价。
   if (dow.table[7]) dow.table[0] = true;
-  const join = (f: { table: boolean[] }, min: number, max: number): string => {
+  const join = (f: { table: boolean[] }, min: number, max: number, preserveRestriction = false): string => {
     const vals: number[] = [];
     for (let v = min; v <= max; v++) if (f.table[v]) vals.push(v);
-    return vals.length === max - min + 1 ? '*' : vals.join(',');
+    if (vals.length !== max - min + 1) return vals.join(',');
+    // 即使覆盖全域，显式日/周字段也参与「或」匹配，不能折叠为未限制的星号。
+    return preserveRestriction ? `${min}-${max}` : '*';
   };
   return {
     minute: minute.table,
@@ -86,9 +88,9 @@ export function parseCron(expr: string): ParsedCron {
     normalized: [
       join(minute, 0, 59),
       join(hour, 0, 23),
-      join(dom, 1, 31),
+      join(dom, 1, 31, dom.restricted),
       join(month, 1, 12),
-      join(dow, 0, 6),
+      join(dow, 0, 6, dow.restricted),
     ].join(' '),
   };
 }
@@ -154,11 +156,14 @@ export function parseAt(raw: string): Date {
     throw new Error(`at 要「YYYY-MM-DDTHH:mm」的本地时间,例如 2026-09-19T21:30,收到「${raw}」`);
   }
   const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) throw new Error(`at 的「${raw}」不是一个真实存在的时间`);
+  // JS 会将 2 月 30 日、24:00 及跳过的夏令时墙钟时间自动挪到别处。
+  if (Number.isNaN(d.getTime()) || formatAt(d) !== raw) {
+    throw new Error(`at 的「${raw}」不是一个真实存在的时间`);
+  }
   return d;
 }
 
 export function formatAt(d: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${String(d.getFullYear()).padStart(4, '0')}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }

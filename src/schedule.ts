@@ -55,6 +55,14 @@ export function parsedCron(expr: string): ParsedCron | Error {
   return p;
 }
 
+/** 判断下次投递所依据的排程是否还是同一份，改正文不重置节律。 */
+export function sameScheduledEntry(a: AgendaEntry, b: AgendaEntry): boolean {
+  if (a.id !== b.id || a.enabled !== b.enabled || a.kind !== b.kind || a.createdAt !== b.createdAt) return false;
+  if (a.kind === 'once') return a.at === b.at;
+  if (a.anchorAt !== b.anchorAt || a.lastFiredAt !== b.lastFiredAt) return false;
+  return a.kind === 'cron' ? a.cron === b.cron : a.everyMinutes === b.everyMinutes;
+}
+
 /** every 条目的下一拍:锚点 + 间隔(整数分钟)。 */
 export function nextEvery(anchor: Date, minutes: number): Date {
   return new Date(anchor.getTime() + minutes * 60_000);

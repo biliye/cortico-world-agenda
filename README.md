@@ -70,6 +70,7 @@ cortico-world-agenda 的 x.y.z 版本」,就把 Coo 的扩展源改成官方 `ht
 | `src/config.ts` | 两张清单的类型、默认值、控制台配置组 |
 | `src/cron.ts` | cron 解析/匹配/下次触发,纯函数 |
 | `src/schedule.ts` | 排班:锚点、`every` 的间隔校验与文案、错过几拍,纯函数 |
+| `src/tools.ts` | 八个工具的静态声明，供宿主注册和市场自描述共用 |
 | `src/world.ts` | `World` 实现:调度循环、两条通道的事件与八个工具、两个面板的数据面(`invoke`) |
 | `src/webui/client.ts` | 「日程条目」与「便签」两个面板前端;esbuild 打成 `dist/webui.js` |
 | `src/ENV_PROMPT.md` | 环境提示词(两条通道共用一份);`{{agenda.*}}` 由 `envPromptVars()` 报值 |

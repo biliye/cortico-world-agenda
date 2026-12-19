@@ -1,0 +1,2 @@
+# The framework compares prompt text verbatim with describe.json.
+src/ENV_PROMPT.md text eol=lf

@@ -1,5 +1,8 @@
 import type { ConfigGroup } from 'cortico/core/types.ts';
 
+export const MAX_PROMPT_CHARS = 2000;
+export const MAX_NOTE_CHARS = 2000;
+
 /** 一条日程:到点投一条 agenda.due,正文以 prompt 原文开头。 */
 export interface AgendaEntry {
   /** ag- 加 6 位十六进制。 */

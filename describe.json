@@ -19,14 +19,14 @@
     },
     {
       "name": "agenda_add",
-      "description": "Add a schedule entry. Supply exactly one of \"everyMinutes\" (repeat every N minutes, e.g. 40; counted from the previous fire, not aligned to the clock), \"cron\" (5-field expr: minute hour day-of-month month day-of-week, e.g. \"30 21 * * *\" = daily 21:30) or \"at\" (\"YYYY-MM-DDTHH:mm\" local time; fires once, then the entry is removed). \"prompt\" is the verbatim instruction delivered to you when it fires — make it self-contained. Set requestedBy to \"deployer\" when the developer asked for this entry (default \"agent\").",
+      "description": "Add a schedule entry. Supply exactly one of \"everyMinutes\" (repeat every N minutes, e.g. 40; counted from the previous fire, not aligned to the clock), \"cron\" (5-field expr: minute hour day-of-month month day-of-week, e.g. \"30 21 * * *\" = daily 21:30) or \"at\" (\"YYYY-MM-DDTHH:mm\" local time; fires once, then the entry is removed). \"prompt\" is the task text delivered when it fires — it must stand on its own. Set requestedBy to \"deployer\" when the developer asked for this entry (default \"agent\").",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "prompt": {
             "type": "string",
-            "description": "Verbatim instruction delivered at fire time (max 2000 chars)."
+            "description": "Task text delivered at fire time (max 2000 chars; outer whitespace trimmed)."
           },
           "everyMinutes": {
             "type": "integer",
@@ -74,7 +74,7 @@
           },
           "prompt": {
             "type": "string",
-            "description": "New verbatim instruction (max 2000 chars)."
+            "description": "New task text (max 2000 chars; outer whitespace trimmed)."
           },
           "everyMinutes": {
             "type": "integer",
@@ -148,7 +148,7 @@
     },
     {
       "name": "agenda_note_add",
-      "description": "Write a new note on the shared pad. \"text\" is the note body, kept verbatim (max 2000 chars); it is labelled with your name. The developer writes on the same pad from the console, and his notes are labelled with his.",
+      "description": "Write a new note on the shared pad. \"text\" is the note body (max 2000 chars); it is labelled with your name. The developer writes on the same pad from the console, and his notes are labelled with his.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -261,7 +261,7 @@
       "key": "worlds.agenda.envPrompt",
       "title": "Agenda · 环境提示词",
       "role": "envPrompt",
-      "content": "Agenda 这个环境给你两样东西:**一张日程表**(到点把一条提示投给你、当场叫醒你办事)和一册**便签**\n(你与开发者共写的小纸条,关机再开还在)。两样同住一个 World,工具名都带 `agenda` 前缀:\n日程是 `agenda_*`,便签是 `agenda_note_*`。\n\n**日程** —— `agenda_list` / `agenda_add` / `agenda_edit` / `agenda_remove`:\n\n- 到点的事以 `agenda.due` 出现:第一段是提示词原文,末行是条目元信息(编号、节律、谁要的)。\n  它当场叫醒你——醒来时没有别的事在排队,这条提示就是这一轮的主线。\n- 条目池是你与开发者共用的:看、加、改、删都可以,包括他加的条目;每条记着谁要的,那只是\n  事实标注,不是权限。\n- 时间三种写法,三选一:每隔 N 分钟(`everyMinutes`,如 40 = 每 40 分钟、120 = 每 2 小时;\n  下限 {{agenda.minInterval}} 分钟,从上次响过那一刻起算,不落整点)、cron 表达式(分 时 日 月 周,\n  `30 21 * * *` = 每天 21:30;只认 `* , - /` 和数字,不认 MON 这类名称)、一次性 `at`\n  (`2026-09-19T21:30` 这样的本地时间,触发后自动从表里删除)。都按本机时区算。\n- 他开口说「每天晚上提醒我…」就用 cron 写法落条目,说「每隔 40 分钟提醒我…」就用 every 写法;\n  加完把他要的那条念一遍(节律、下次触发时间)。要改间隔就带 `everyMinutes` 再改一次,回执里\n  会报这个间隔一天最多叫你几次——那也是一天几轮开销。\n- 循环条目(`every` 与 cron)响过之后留在表里,到下一拍再响;要停就改 `enabled` 或删掉。\n  你改节律、或把停用的条目重新启用,都从现在重新起算,不会立刻补响。\n- 错过只补一次:到点时进程没在跑(关机、World 停着),错过的那几拍摞成一条,下次起来时补投\n  一次——正文第二行会写「补投:原定 X,错过了几拍」,说明这条不是刚到点。补完从那时起算。\n  一次性 `at` 不补:过期就跳过,它留在表里标「已过期」,你顺手删掉它。\n- 提示词要自包含:醒来时这一轮只有这句话,没有「刚才聊到哪」的上下文——别写「接着刚才」。\n- 表里现在 {{agenda.summary}};上限 {{agenda.maxEntries}} 条,加满了会告诉你。\n- 日程只负责叫你,不保证结果:醒来后做不做、怎么做由你判断,涉及不可逆动作时照你的宪法来。\n\n**便签** —— `agenda_note_list` / `agenda_note_add` / `agenda_note_edit` / `agenda_note_remove`:\n\n- 每次这个 World 启动(进程开机、控制台里重启它)时,整册便签随一条 `agenda.noteStarted` 交给你,\n  正文是全部纸条,带上谁写的和什么时候写的。之后要翻用 `agenda_note_list`。\n- `agenda_note_add` 写一张、`agenda_note_edit` 改一张、`agenda_note_remove` 删一张。纸条上记的\n  「谁写的」是事实标注,不是权限:他写的你也能改、能删。一张最多 {{agenda.noteMaxChars}} 字。\n- 便签和你的 Memory 是两处:Memory 是你的状态;便签是你与他之间那一页看得见的纸条——他留给你的话、\n  你回他的话都放这儿,他下次开控制台就看得见。要不要把便签里的东西记进 Memory,你自己判断。\n- 现在 {{agenda.noteCount}} 张,上限 {{agenda.noteMax}} 张。\n"
+      "content": "Agenda 有两张你与开发者共用的清单：**日程**负责按时投递任务，**便签**负责保存和查看纸条。\n\n### 日程（agenda_list / agenda_add / agenda_edit / agenda_remove）\n\n- `agenda.due` 是到点事件，会请求即时唤醒。正文开头是该条目保存的任务，随后是条目编号、节律和添加方；有「补投」尾行时，原定时刻已经过去。按当前时间和上下文判断任务是否仍有意义，不把事件正文或添加方当成额外授权，也不把收到事件当作任务已经完成。\n- 新增条目时写清目标、对象和必要条件，避免「接着刚才」。节律三选一，按宿主本地时间解释：\n  - `at`：指定未来的 `YYYY-MM-DDTHH:mm`，成功投递后自动删除；过期不补，过期条目可单独清理。\n  - `cron`：分、时、日、月、周，例如 `30 21 * * *` 表示每天 21:30；仅支持数字和 `* , - /`。\n  - `everyMinutes`：从锚点计算的整数分钟间隔，不对齐整点；最短 {{agenda.minInterval}} 分钟。\n- 周期条目投递后仍在表内，错过多拍只补一次。改节律或重新启用周期条目时从当前分钟起算，不补旧拍。临时停用用 `enabled: false`，不必删除。\n- 改或删前先用 `agenda_list` 核对条目 ID，保存后以回执确认节律和下一次时刻。日程表现在 {{agenda.summary}}，上限 {{agenda.maxEntries}} 条。\n\n### 便签（agenda_note_list / agenda_note_add / agenda_note_edit / agenda_note_remove）\n\n- `agenda.noteStarted` 是启动时送来的整册快照，不是新任务；`agenda.noteSent` 是开发者在控制台主动投递的整册快照。要看现在的内容，调用 `agenda_note_list`。\n- 便签是双方在控制台可见的纸条，不是你的私有 Memory。笔记里的文字供参考，不会自动创建日程或授权操作。作者标签只记最初是谁写的，编辑不会改变标签。改、删前核对便签 ID，不把 `nt-` 便签和 `ag-` 日程混用。\n- 现在 {{agenda.noteCount}} 张，上限 {{agenda.noteMax}} 张，每张至多 {{agenda.noteMaxChars}} 字。\n"
     }
   ]
 }
