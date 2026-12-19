@@ -285,7 +285,8 @@ export class AgendaWorld implements World {
     const host = this.host;
     if (!host) return;
     const due = this.entries().flatMap((entry) => {
-      const item = entry.enabled ? this.dueItem(entry, now) : null;
+      // 保存扫描时的排程。活配置可能在等待推送期间被原地修改。
+      const item = entry.enabled ? this.dueItem({ ...entry }, now) : null;
       return item ? [item] : [];
     });
     const delivered = new Map<string, AgendaEntry>();
@@ -296,7 +297,7 @@ export class AgendaWorld implements World {
       if (!latest || !sameScheduledEntry(latest, item.entry)) continue;
       try {
         await host.pushEvent(this.dueEvent({ ...item, entry: latest }), { trigger: 'flush' });
-        delivered.set(latest.id, latest);
+        delivered.set(item.entry.id, item.entry);
       } catch (err) {
         host.log.warn(`agenda.due 投递失败(${latest.id}):${err instanceof Error ? err.message : String(err)}`);
       }
@@ -485,12 +486,11 @@ export class AgendaWorld implements World {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     }
-    // 改了节律、或把停用的重新启用,都从现在起算:锚点挪到这一分钟,不回头补那一拍。
-    if ((hasCron || hasAt || hasEvery) && next.kind !== 'once') next.anchorAt = this.anchorStamp(now);
-    if (typeof patch.enabled === 'boolean') {
-      if (patch.enabled && !e.enabled && next.kind !== 'once') next.anchorAt = this.anchorStamp(now);
-      next.enabled = patch.enabled;
+    // 面板保存正文时也会带上原节律。仅实际改期或重新启用时重置周期。
+    if (next.kind !== 'once' && (!sameScheduledEntry(e, next) || (patch.enabled && !e.enabled))) {
+      next.anchorAt = this.anchorStamp(now);
     }
+    if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
     this.commitEntries(this.entries().map((x) => (x.id === id ? next : x)));
     return { ok: true, entry: next };
   }

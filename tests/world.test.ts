@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ToolCallContext } from 'cortico/core/types.ts';
 import {
@@ -7,6 +8,7 @@ import {
   type NoteEntry,
 } from '../src/config.ts';
 import { AGENDA } from '../src/definition.ts';
+import manifest from '../describe.json';
 import { AgendaWorld } from '../src/world.ts';
 import { FakeHost } from './helpers/fake-host.ts';
 
@@ -236,6 +238,43 @@ describe('到点投递', () => {
     await h.world.tick();
     expect(h.due()).toHaveLength(1);
     expect(h.cfg.entries).toMatchObject([{ id: entry.id, at: '2030-05-10T10:30' }]);
+  });
+
+  it('活配置原地改期时，当前条目不误删，后续条目不提前投', async () => {
+    const first = onceEntry('2030-05-10T09:30', '第一条');
+    const second = onceEntry('2030-05-10T09:30', '第二条');
+    h = harness([first, second]);
+    await h.world.start(h.host);
+    h.setClock(T(10, 9, 30));
+    const push = h.host.pushEvent.bind(h.host);
+    h.host.pushEvent = async (event, opts) => {
+      if (event.type === 'agenda.due' && event.text.includes(first.id)) {
+        first.at = '2030-05-10T10:30';
+        second.at = '2030-05-10T11:30';
+      }
+      return push(event, opts);
+    };
+    await h.world.tick();
+    expect(h.due()).toHaveLength(1);
+    expect(h.cfg.entries.map(e => e.at)).toEqual(['2030-05-10T10:30', '2030-05-10T11:30']);
+  });
+
+  it('面板只改正文时随表单交回原间隔，仍按原定时刻投递新正文', async () => {
+    const first = onceEntry('2030-05-10T10:40', '第一条');
+    const second = everyEntry(40, '旧正文');
+    h = harness([first, second]);
+    await h.world.start(h.host);
+    h.setClock(T(10, 10, 40));
+    const push = h.host.pushEvent.bind(h.host);
+    h.host.pushEvent = async (event, opts) => {
+      if (event.type === 'agenda.due' && event.text.includes(first.id)) {
+        await h.panel('entries', 'edit', { id: second.id, everyMinutes: 40, prompt: '新正文' });
+      }
+      return push(event, opts);
+    };
+    await h.world.tick();
+    expect(h.due().map(e => e.text.split('\n')[0])).toEqual(['第一条', '新正文']);
+    expect(h.cfg.entries[0]?.lastFiredAt).toBeDefined();
   });
 
   it('前一条还在投递时，跳过同一分钟内已被停用的条目', async () => {
@@ -521,6 +560,14 @@ describe('工具:改/删/查', () => {
 });
 
 describe('声明面', () => {
+  it('市场自描述与工具、事件和环境提示词一致', () => {
+    expect(manifest.tools).toEqual(AGENDA.describe?.tools);
+    expect(manifest.events).toEqual(AGENDA.describe?.events);
+    expect(manifest.prompts[0]?.content).toBe(
+      readFileSync(new URL('../src/ENV_PROMPT.md', import.meta.url), 'utf8'),
+    );
+  });
+
   it('环境提示词变量与配置组', async () => {
     h = harness([cronEntry('30 21 * * *'), cronEntry('* 9 * * *', 'x', { enabled: false })]);
     const vars = h.world.envPromptVars();
