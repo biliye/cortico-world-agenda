@@ -9,11 +9,13 @@
  */
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import type { ToolDef, ToolSpec, World, WorldWebUiDecl, WorldHost } from 'cortico/core/types.ts';
+import type { ToolDef, World, WorldWebUiDecl, WorldHost } from 'cortico/core/types.ts';
 import { nowIso } from 'cortico/core/util.ts';
 import {
   AGENDA_CONFIG_GROUP,
   DEFAULT_MAX_NOTES,
+  MAX_NOTE_CHARS,
+  MAX_PROMPT_CHARS,
   type AgendaConfigSection,
   type AgendaEntry,
   type NoteEntry,
@@ -26,18 +28,27 @@ import {
   floorToMinute,
   MIN_INTERVAL_DEFAULT,
   missedSlots,
+  sameScheduledEntry,
   nextScheduled,
   scheduleText,
   type MissedSlots,
 } from './schedule.ts';
 
+import {
+  AGENDA_LIST_TOOL,
+  AGENDA_ADD_TOOL,
+  AGENDA_EDIT_TOOL,
+  AGENDA_REMOVE_TOOL,
+  AGENDA_NOTE_LIST_TOOL,
+  AGENDA_NOTE_ADD_TOOL,
+  AGENDA_NOTE_EDIT_TOOL,
+  AGENDA_NOTE_REMOVE_TOOL,
+} from './tools.ts';
+
 const ENV_PROMPT_FILE = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
 
 /** 调度循环的检查间隔;条目是分钟级粒度,15 秒内必然查到,不值得多一个旋钮。 */
 const CHECK_MS = 15_000;
-const MAX_PROMPT_CHARS = 2000;
-/** 一张纸条的字数上限;常数不进配置,没有第二个理由要它可调。 */
-const MAX_NOTE_CHARS = 2000;
 /** 晚到一分钟以上才算「补投」:正常到点是这一分钟内对表时投出,只有错过一拍才会迟到这么久。 */
 const CATCHUP_MS = 60_000;
 /** 便签这一路的 senderKey:同一个 World 里的第二条通道,用文档给的 `<id>.<lane>` 形状。 */
@@ -102,169 +113,12 @@ interface NoteView {
   editedAt: string;
 }
 
-/** 全部工具的静态声明;定义的 describe 与实例的 `tools()` 都取它。 */
-export const AGENDA_LIST_TOOL: ToolSpec = {
-  name: 'agenda_list',
-  description:
-    'List every entry in the shared schedule: id, schedule (cron expr, repeat interval, or one-shot time), ' +
-    'prompt, who asked for it, enabled flag, and next fire time (or expiry note for a one-shot). ' +
-    'An empty table returns usage hints.',
-  tags: ['read'],
-  parameters: { type: 'object', additionalProperties: false, properties: {}, required: [] },
-};
-
-export const AGENDA_ADD_TOOL: ToolSpec = {
-  name: 'agenda_add',
-  description:
-    'Add a schedule entry. Supply exactly one of "everyMinutes" (repeat every N minutes, e.g. 40; counted from ' +
-    'the previous fire, not aligned to the clock), "cron" (5-field expr: minute hour day-of-month month day-of-week, ' +
-    'e.g. "30 21 * * *" = daily 21:30) or "at" ("YYYY-MM-DDTHH:mm" local time; fires once, then the entry is removed). ' +
-    '"prompt" is the verbatim instruction delivered to you when it fires — make it self-contained. ' +
-    'Set requestedBy to "deployer" when the developer asked for this entry (default "agent").',
-  tags: ['write'],
-  parameters: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      prompt: { type: 'string', description: 'Verbatim instruction delivered at fire time (max 2000 chars).' },
-      everyMinutes: {
-        type: 'integer',
-        description:
-          'Repeat interval in minutes (40 = every 40 minutes, 120 = every 2 hours); a minimum applies. ' +
-          'Mutually exclusive with cron and at.',
-      },
-      cron: { type: 'string', description: '5-field cron expr, mutually exclusive with everyMinutes and at.' },
-      at: {
-        type: 'string',
-        description: 'One-shot local time YYYY-MM-DDTHH:mm, mutually exclusive with everyMinutes and cron.',
-      },
-      requestedBy: { type: 'string', enum: ['deployer', 'agent'], description: 'Who asked for this entry.' },
-    },
-    required: ['prompt'],
-  },
-};
-
-export const AGENDA_EDIT_TOOL: ToolSpec = {
-  name: 'agenda_edit',
-  description:
-    'Edit an entry by id: change its prompt, reschedule it (supply exactly one of everyMinutes, cron or at; that ' +
-    'switches its kind), or toggle enabled. A schedule change — or switching a disabled entry back on — restarts ' +
-    'the countdown from now. Any entry can be edited, including ones the deployer added.',
-  tags: ['write'],
-  parameters: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      id: { type: 'string', description: 'Entry id from agenda_list, e.g. ag-3f9c2a.' },
-      prompt: { type: 'string', description: 'New verbatim instruction (max 2000 chars).' },
-      everyMinutes: {
-        type: 'integer',
-        description:
-          'New repeat interval in minutes (40 = every 40 minutes); mutually exclusive with cron and at. ' +
-          'Use this to change how often a repeating alarm fires.',
-      },
-      cron: { type: 'string', description: 'New 5-field cron expr; mutually exclusive with everyMinutes and at.' },
-      at: { type: 'string', description: 'New one-shot local time; mutually exclusive with everyMinutes and cron.' },
-      enabled: { type: 'boolean', description: 'Enable or disable without deleting.' },
-    },
-    required: ['id'],
-  },
-};
-
-export const AGENDA_REMOVE_TOOL: ToolSpec = {
-  name: 'agenda_remove',
-  description:
-    'Remove an entry by id. Any entry can be removed, including ones the deployer added. ' +
-    'One-shot entries are removed automatically after firing.',
-  tags: ['write'],
-  parameters: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      id: { type: 'string', description: 'Entry id from agenda_list, e.g. ag-3f9c2a.' },
-    },
-    required: ['id'],
-  },
-};
-
-export const AGENDA_NOTE_LIST_TOOL: ToolSpec = {
-  name: 'agenda_note_list',
-  description:
-    'List every note on the shared pad: id, full text, who wrote it, when it was written and last edited. ' +
-    'An empty pad returns usage hints. The whole pad is also delivered as an agenda.noteStarted event ' +
-    'whenever this World starts.',
-  tags: ['read'],
-  parameters: { type: 'object', additionalProperties: false, properties: {}, required: [] },
-};
-
-export const AGENDA_NOTE_ADD_TOOL: ToolSpec = {
-  name: 'agenda_note_add',
-  description:
-    `Write a new note on the shared pad. "text" is the note body, kept verbatim (max ${MAX_NOTE_CHARS} ` +
-    'chars); it is labelled with your name. The developer writes on the same pad from the console, and his ' +
-    'notes are labelled with his.',
-  tags: ['write'],
-  parameters: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      text: { type: 'string', description: `Note body (max ${MAX_NOTE_CHARS} chars).` },
-    },
-    required: ['text'],
-  },
-};
-
-export const AGENDA_NOTE_EDIT_TOOL: ToolSpec = {
-  name: 'agenda_note_edit',
-  description:
-    'Rewrite the text of one note by id. Any note can be edited, including ones the developer wrote; the ' +
-    'author label stays whoever wrote it first. To drop a note use agenda_note_remove.',
-  tags: ['write'],
-  parameters: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      id: { type: 'string', description: 'Note id from agenda_note_list, e.g. nt-3f9c2a.' },
-      text: { type: 'string', description: `New note body, replacing the old one (max ${MAX_NOTE_CHARS} chars).` },
-    },
-    required: ['id', 'text'],
-  },
-};
-
-export const AGENDA_NOTE_REMOVE_TOOL: ToolSpec = {
-  name: 'agenda_note_remove',
-  description:
-    'Remove one note by id. Any note can be removed, including ones the developer wrote. Removal is final: ' +
-    'the text is gone from the pad.',
-  tags: ['write'],
-  parameters: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      id: { type: 'string', description: 'Note id from agenda_note_list, e.g. nt-3f9c2a.' },
-    },
-    required: ['id'],
-  },
-};
-
-/** describe 用的全量声明;这八个工具无条件进 `tools()`。 */
-export const AGENDA_TOOL_DECLS: ReadonlyArray<ToolSpec> = [
-  AGENDA_LIST_TOOL,
-  AGENDA_ADD_TOOL,
-  AGENDA_EDIT_TOOL,
-  AGENDA_REMOVE_TOOL,
-  AGENDA_NOTE_LIST_TOOL,
-  AGENDA_NOTE_ADD_TOOL,
-  AGENDA_NOTE_EDIT_TOOL,
-  AGENDA_NOTE_REMOVE_TOOL,
-];
-
 export class AgendaWorld implements World {
   readonly id = 'agenda';
 
   private host: WorldHost | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** 上次处理过的分钟桶;错过不补靠它:桶与当前不同时只看「当前这一分钟」。 */
+  /** 上次处理过的分钟桶；同一分钟只扫描一次。 */
   private lastBucket = -1;
   private checking = false;
 
@@ -379,7 +233,7 @@ export class AgendaWorld implements World {
     this.host = host;
     await host.pushEvent({
       type: 'agenda.started',
-      ts: nowIso(this.opts.timezone),
+      ts: this.stamp(),
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
@@ -428,32 +282,38 @@ export class AgendaWorld implements World {
    * 投递失败的条目不动它的锚点,下一拍接着试。
    */
   private async fireDue(now: Date): Promise<void> {
-    const due: DueItem[] = [];
-    for (const e of this.entries()) {
-      if (!e.enabled) continue;
-      const item = this.dueItem(e, now);
-      if (item !== null) due.push(item);
-    }
-    if (due.length === 0) return;
-    let touched = false;
+    const host = this.host;
+    if (!host) return;
+    const due = this.entries().flatMap((entry) => {
+      const item = entry.enabled ? this.dueItem(entry, now) : null;
+      return item ? [item] : [];
+    });
+    const delivered = new Map<string, AgendaEntry>();
     for (const item of due) {
+      if (this.host !== host) break;
+      // 推送会 await；处理前重新读活表，其他到点条目此时可能已被删除、停用或改期。
+      const latest = this.entries().find((entry) => entry.id === item.entry.id);
+      if (!latest || !sameScheduledEntry(latest, item.entry)) continue;
       try {
-        await this.host!.pushEvent(this.dueEvent(item), { trigger: 'flush' });
+        await host.pushEvent(this.dueEvent({ ...item, entry: latest }), { trigger: 'flush' });
+        delivered.set(latest.id, latest);
       } catch (err) {
-        this.host!.log.warn(`agenda.due 投递失败(${item.entry.id}):${err instanceof Error ? err.message : String(err)}`);
-        continue;
-      }
-      if (item.entry.kind === 'once') {
-        this.commitEntries(this.entries().filter((x) => x.id !== item.entry.id));
-      } else {
-        // 锚点挪到「现在这一分钟」:补投时也绝不能挪回那一拍——挪回去下一拍还在过去,会连炸。
-        item.entry.anchorAt = this.anchorStamp(now);
-        item.entry.lastFiredAt = nowIso(this.opts.timezone, now);
-        touched = true;
+        host.log.warn(`agenda.due 投递失败(${latest.id}):${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    // 周期条目只记锚点:同一次提交收账,不逐条写盘。
-    if (touched) this.commitEntries([...this.entries()]);
+    if (!delivered.size) return;
+
+    // 一轮统一提交；只消费实际投过且未改期的条目，避免覆盖 await 期间的编辑。
+    const anchorAt = this.anchorStamp(now);
+    const lastFiredAt = nowIso(this.opts.timezone, now);
+    let touched = false;
+    const next = this.entries().flatMap((entry) => {
+      const sent = delivered.get(entry.id);
+      if (!sent || !sameScheduledEntry(entry, sent)) return [entry];
+      touched = true;
+      return entry.kind === 'once' ? [] : [{ ...entry, anchorAt, lastFiredAt }];
+    });
+    if (touched) this.commitEntries(next);
   }
 
   /**
@@ -487,7 +347,7 @@ export class AgendaWorld implements World {
     }
     return {
       type: 'agenda.due',
-      ts: nowIso(this.opts.timezone),
+      ts: this.stamp(),
       source: this.id,
       origin: 'internal',
       senderKey: this.id,
@@ -535,7 +395,7 @@ export class AgendaWorld implements World {
       prompt,
       owner: input.owner,
       enabled: true,
-      createdAt: new Date().toISOString(),
+      createdAt: now.toISOString(),
     };
     if (hasCron) {
       try {

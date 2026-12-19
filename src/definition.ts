@@ -1,7 +1,8 @@
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
 import { DEFAULT_MAX_NOTES, type AgendaConfigSection, type AgendaEntry } from './config.ts';
 import { MIN_INTERVAL_DEFAULT } from './schedule.ts';
-import { AGENDA_TOOL_DECLS, AgendaWorld } from './world.ts';
+import { AGENDA_TOOL_DECLS } from './tools.ts';
+import { AgendaWorld } from './world.ts';
 
 export const AGENDA: WorldDefinition<AgendaConfigSection> = {
   id: 'agenda',

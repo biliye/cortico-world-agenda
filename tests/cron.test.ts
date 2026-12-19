@@ -61,6 +61,19 @@ describe('parseCron + cronMatches', () => {
     expect(cronMatches(p, at(2030, 4, 1, 0, 0))).toBe(false);
   });
 
+  it('归一化后保留日/周字段的「或」语义', () => {
+    const notMonday = at(2030, 5, 14, 9, 0);
+    const notFirst = at(2030, 5, 14, 9, 0);
+    for (const [expr, time] of [
+      ['0 9 1-31 * 1', notMonday],
+      ['0 9 1 * 0-6', notFirst],
+    ] as const) {
+      const parsed = parseCron(expr);
+      expect(cronMatches(parsed, time)).toBe(true);
+      expect(cronMatches(parseCron(parsed.normalized), time)).toBe(true);
+    }
+  });
+
   it('归一化回标准形', () => {
     expect(parseCron('30 21 * * 7').normalized).toBe('30 21 * * 0');
     expect(parseCron('*/15 9 * * *').normalized).toBe('0,15,30,45 9 * * *');
@@ -130,6 +143,9 @@ describe('at(一次性时刻)', () => {
   it('格式不对与不存在的时刻都报错', () => {
     expect(() => parseAt('2030/05/10 21:30')).toThrow(/YYYY-MM-DDTHH:mm/);
     expect(() => parseAt('2030-13-10T21:30')).toThrow(/真实存在/);
+    expect(() => parseAt('2030-02-30T21:30')).toThrow(/真实存在/);
+    expect(() => parseAt('2030-05-10T24:00')).toThrow(/真实存在/);
+    expect(formatAt(parseAt('2032-02-29T21:30'))).toBe('2032-02-29T21:30');
     expect(() => parseAt('明天晚上')).toThrow(/YYYY-MM-DDTHH:mm/);
   });
 });

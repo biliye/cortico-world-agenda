@@ -221,6 +221,41 @@ describe('到点投递', () => {
     expect(h.cfg.entries).toHaveLength(1);
   });
 
+  it('一次性条目投递尚未返回时，保留已经改到未来的排程', async () => {
+    const entry = onceEntry('2030-05-10T09:30');
+    h = harness([entry]);
+    await h.world.start(h.host);
+    h.setClock(T(10, 9, 30));
+    const push = h.host.pushEvent.bind(h.host);
+    h.host.pushEvent = async (event, opts) => {
+      if (event.type === 'agenda.due') {
+        expect(await h.tool('agenda_edit')({ id: entry.id, at: '2030-05-10T10:30' })).toContain('已改');
+      }
+      return push(event, opts);
+    };
+    await h.world.tick();
+    expect(h.due()).toHaveLength(1);
+    expect(h.cfg.entries).toMatchObject([{ id: entry.id, at: '2030-05-10T10:30' }]);
+  });
+
+  it('前一条还在投递时，跳过同一分钟内已被停用的条目', async () => {
+    const first = onceEntry('2030-05-10T09:30', '第一条');
+    const second = onceEntry('2030-05-10T09:30', '不应投递');
+    h = harness([first, second]);
+    await h.world.start(h.host);
+    h.setClock(T(10, 9, 30));
+    const push = h.host.pushEvent.bind(h.host);
+    h.host.pushEvent = async (event, opts) => {
+      if (event.type === 'agenda.due' && event.text.includes(first.id)) {
+        expect(await h.tool('agenda_edit')({ id: second.id, enabled: false })).toContain('已改');
+      }
+      return push(event, opts);
+    };
+    await h.world.tick();
+    expect(h.due().map(event => event.text)).toEqual([expect.stringContaining(first.id)]);
+    expect(h.cfg.entries).toMatchObject([{ id: second.id, enabled: false }]);
+  });
+
   it('停用的条目不投;多条同分钟各自投一条', async () => {
     h = harness([
       cronEntry('30 21 * * *', '甲', { enabled: false }),
